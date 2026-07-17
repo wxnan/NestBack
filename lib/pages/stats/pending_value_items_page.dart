@@ -9,6 +9,7 @@ import '../../providers/item_provider.dart';
 import '../../providers/space_provider.dart';
 import '../../providers/house_provider.dart';
 import '../../database/database.dart';
+import '../../widgets/space_target_selector.dart';
 
 class PendingValueItemsPage extends StatefulWidget {
   const PendingValueItemsPage({super.key});
@@ -43,38 +44,162 @@ class _PendingValueItemsPageState extends State<PendingValueItemsPage> {
     });
   }
 
+  void _selectAll(List<Item> items) {
+    setState(() {
+      final allSelected = items.isNotEmpty &&
+          items.every((item) => _selectedItemIds.contains(item.id));
+      if (allSelected) {
+        _selectedItemIds.clear();
+      } else {
+        _selectedItemIds.addAll(items.map((item) => item.id));
+      }
+    });
+  }
+
+  Future<void> _batchMoveItems(BuildContext context, ItemProvider itemProvider,
+      SpaceProvider spaceProvider) async {
+    final selectedItems = itemProvider.items
+        .where((item) => _selectedItemIds.contains(item.id))
+        .toList();
+    if (selectedItems.isEmpty) return;
+
+    final result = await SpaceTargetSelector.show(
+      context: context,
+      spaceProvider: spaceProvider,
+      houseId: selectedItems.first.houseId,
+      title: '选择目标空间',
+      itemCount: selectedItems.length,
+    );
+
+    if (result != null) {
+      for (final item in selectedItems) {
+        await itemProvider.moveItem(item, result);
+      }
+      _toggleSelectionMode();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('已移动 ${selectedItems.length} 个物品')),
+        );
+      }
+    }
+  }
+
+  Future<void> _batchDeleteItems(BuildContext context, ItemProvider itemProvider,
+      SpaceProvider spaceProvider) async {
+    final selectedItems = itemProvider.items
+        .where((item) => _selectedItemIds.contains(item.id))
+        .toList();
+    if (selectedItems.isEmpty) return;
+
+    final isFromRecycleOrTrash = selectedItems.every((item) {
+      final space = spaceProvider.spaces.firstWhere(
+        (s) => s.id == item.spaceId,
+        orElse: () => Space(
+            id: '',
+            houseId: '',
+            name: '',
+            type: '',
+            parentId: null,
+            icon: null,
+            createdAt: DateTime.now(),
+            updatedAt: DateTime.now()),
+      );
+      return space.type == 'recycle' || space.type == 'trash';
+    });
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(isFromRecycleOrTrash ? '彻底删除' : '移至回收站'),
+        content: Text(isFromRecycleOrTrash
+            ? '确定彻底删除选中的 ${selectedItems.length} 个物品吗？此操作不可恢复。'
+            : '确定将选中的 ${selectedItems.length} 个物品移至回收站吗？'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('确定'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed ?? false) {
+      for (final item in selectedItems) {
+        if (isFromRecycleOrTrash) {
+          await itemProvider.permanentDeleteItem(item);
+        } else {
+          await itemProvider.deleteItem(item);
+        }
+      }
+      _toggleSelectionMode();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('已处理 ${selectedItems.length} 个物品')),
+        );
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(_isSelectionMode ? '已选择 ${_selectedItemIds.length} 个物品' : '等待估值'),
-        leading: _isSelectionMode
-            ? IconButton(
-                icon: const Icon(Icons.close),
-                onPressed: _toggleSelectionMode,
-              )
-            : null,
-        actions: _isSelectionMode
-            ? [
-                PopupMenuButton<String>(
-                  onSelected: (value) => _handleMenuAction(context, value),
-                  itemBuilder: (context) => [
-                    const PopupMenuItem(
-                      value: 'delete',
-                      child: Row(
-                        children: [
-                          Icon(Icons.delete, color: Colors.red),
-                          SizedBox(width: 8),
-                          Text('删除'),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ]
-            : null,
-      ),
-      body: Consumer3<HouseProvider, ItemProvider, SpaceProvider>(
+    return PopScope(
+      canPop: !_isSelectionMode,
+      onPopInvokedWithResult: (bool didPop, Object? result) {
+        if (!didPop && _isSelectionMode) {
+          _toggleSelectionMode();
+        }
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          title: Text(_isSelectionMode ? '已选择 ${_selectedItemIds.length} 个物品' : '等待估值'),
+          leading: _isSelectionMode
+              ? IconButton(
+                  icon: const Icon(Icons.close),
+                  onPressed: _toggleSelectionMode,
+                )
+              : null,
+          actions: _isSelectionMode
+              ? [
+                  IconButton(
+                    icon: const Icon(Icons.select_all),
+                    onPressed: () {
+                      final itemProvider = Provider.of<ItemProvider>(context, listen: false);
+                      final houseProvider = Provider.of<HouseProvider>(context, listen: false);
+                      final currentHouse = houseProvider.currentHouse;
+                      if (currentHouse == null) return;
+                      final items = itemProvider.items
+                          .where((item) => item.houseId == currentHouse.id && item.price == null)
+                          .toList();
+                      _selectAll(items);
+                    },
+                    tooltip: '全选',
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.drive_file_move),
+                    onPressed: () {
+                      final itemProvider = Provider.of<ItemProvider>(context, listen: false);
+                      final spaceProvider = Provider.of<SpaceProvider>(context, listen: false);
+                      _batchMoveItems(context, itemProvider, spaceProvider);
+                    },
+                    tooltip: '移动',
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.delete),
+                    onPressed: () {
+                      final itemProvider = Provider.of<ItemProvider>(context, listen: false);
+                      final spaceProvider = Provider.of<SpaceProvider>(context, listen: false);
+                      _batchDeleteItems(context, itemProvider, spaceProvider);
+                    },
+                    tooltip: '删除',
+                  ),
+                ]
+              : null,
+        ),
+        body: Consumer3<HouseProvider, ItemProvider, SpaceProvider>(
         builder: (context, houseProvider, itemProvider, spaceProvider, _) {
           final currentHouse = houseProvider.currentHouse;
           if (currentHouse == null) {
@@ -109,6 +234,7 @@ class _PendingValueItemsPageState extends State<PendingValueItemsPage> {
             },
           );
         },
+      ),
       ),
     );
   }
@@ -283,40 +409,6 @@ class _PendingValueItemsPageState extends State<PendingValueItemsPage> {
         builder: (context) => RestockPage(item: item),
       ),
     );
-  }
-
-  void _handleMenuAction(BuildContext context, String action) async {
-    if (action == 'delete') {
-      final itemProvider = Provider.of<ItemProvider>(context, listen: false);
-      final spaceProvider = Provider.of<SpaceProvider>(context, listen: false);
-      final selectedItems = itemProvider.items.where((item) => _selectedItemIds.contains(item.id)).toList();
-      
-      final isFromRecycleOrTrash = selectedItems.every((item) {
-        final space = spaceProvider.spaces.firstWhere(
-          (s) => s.id == item.spaceId,
-          orElse: () => Space(id: '', houseId: '', name: '', type: '', parentId: null, icon: null, createdAt: DateTime.now(), updatedAt: DateTime.now()),
-        );
-        return space.type == 'recycle' || space.type == 'trash';
-      });
-
-      if (isFromRecycleOrTrash) {
-        _showConfirmDialog(context, '彻底删除',
-            '确定彻底删除选中的 ${_selectedItemIds.length} 个物品吗？此操作不可恢复。', () async {
-          for (final item in selectedItems) {
-            await itemProvider.permanentDeleteItem(item);
-          }
-          _toggleSelectionMode();
-        });
-      } else {
-        _showConfirmDialog(context, '移至回收站',
-            '确定将选中的 ${_selectedItemIds.length} 个物品移至回收站吗？', () async {
-          for (final item in selectedItems) {
-            await itemProvider.deleteItem(item);
-          }
-          _toggleSelectionMode();
-        });
-      }
-    }
   }
 
   Future<void> _decrementQuantityWithoutPop(BuildContext ctx, Item item, ItemProvider itemProvider) async {

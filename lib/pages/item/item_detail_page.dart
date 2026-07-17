@@ -14,6 +14,7 @@ import '../../providers/category_provider.dart';
 import '../../providers/house_provider.dart';
 import '../../providers/tag_provider.dart';
 import '../profile/category_edit_page.dart';
+import '../../widgets/space_target_selector.dart';
 
 class ItemDetailPage extends StatefulWidget {
   final Item item;
@@ -1686,27 +1687,12 @@ class _ItemDetailPageState extends State<ItemDetailPage> {
     final spaceProvider = context.read<SpaceProvider>();
     final itemProvider = context.read<ItemProvider>();
 
-    await spaceProvider.loadSpaces(widget.item.houseId);
-    final spaces = spaceProvider.spaces
-        .where((s) => s.type != 'trash')
-        .toList();
-
-    if (!mounted) return;
-
-    final result = await showModalBottomSheet<String>(
+    final result = await SpaceTargetSelector.show(
       context: context,
-      builder: (context) => ListView.builder(
-        itemCount: spaces.length,
-        itemBuilder: (context, index) {
-          final space = spaces[index];
-          return ListTile(
-            leading: Icon(_getSpaceIcon(space.type)),
-            title: Text(space.name),
-            subtitle: Text(_getSpaceTypeName(space.type)),
-            onTap: () => Navigator.pop(context, space.id),
-          );
-        },
-      ),
+      spaceProvider: spaceProvider,
+      houseId: widget.item.houseId,
+      title: '选择目标空间',
+      excludedSpaceId: widget.item.spaceId,
     );
 
     if (result != null) {
@@ -1789,66 +1775,12 @@ class _ItemDetailPageState extends State<ItemDetailPage> {
 
     if (selectedHouse == null || !mounted) return;
 
-    // 第二步：加载目标家庭的空间列表
-    await spaceProvider.loadSpaces(selectedHouse.id);
-    final spaces = spaceProvider.spaces
-        .where((s) => s.type != 'trash')
-        .toList();
-
-    if (spaces.isEmpty) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('${selectedHouse.name} 中没有可用空间')),
-        );
-      }
-      return;
-    }
-
-    if (!mounted) return;
-
-    // 第三步：选择目标空间
-    final selectedSpaceId = await showModalBottomSheet<String>(
+    // 第二步：选择目标空间
+    final selectedSpaceId = await SpaceTargetSelector.show(
       context: context,
-      isScrollControlled: true,
-      builder: (context) => ConstrainedBox(
-        constraints: BoxConstraints(
-          maxHeight: MediaQuery.of(context).size.height * 0.6,
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-              child: Row(
-                children: [
-                  Text('选择 ${selectedHouse.name} 中的空间', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-                  const Spacer(),
-                  IconButton(
-                    icon: const Icon(Icons.close),
-                    onPressed: () => Navigator.pop(context),
-                  ),
-                ],
-              ),
-            ),
-            const Divider(height: 1),
-            Expanded(
-              child: ListView.builder(
-                shrinkWrap: true,
-                itemCount: spaces.length,
-                itemBuilder: (context, index) {
-                  final space = spaces[index];
-                  return ListTile(
-                    leading: Icon(_getSpaceIcon(space.type)),
-                    title: Text(space.name),
-                    subtitle: Text(_getSpaceTypeName(space.type)),
-                    onTap: () => Navigator.pop(context, space.id),
-                  );
-                },
-              ),
-            ),
-          ],
-        ),
-      ),
+      spaceProvider: spaceProvider,
+      houseId: selectedHouse.id,
+      title: '选择 ${selectedHouse.name} 中的空间',
     );
 
     if (selectedSpaceId != null) {
@@ -1869,40 +1801,6 @@ class _ItemDetailPageState extends State<ItemDetailPage> {
         );
         Navigator.pop(context);
       }
-    }
-  }
-
-  String _getSpaceTypeName(String type) {
-    switch (type) {
-      case 'room':
-        return '房间';
-      case 'container':
-        return '容器';
-      case 'sub_container':
-        return '子容器';
-      case 'pending':
-        return '待整理';
-      default:
-        return type;
-    }
-  }
-
-  IconData _getSpaceIcon(String type) {
-    switch (type) {
-      case 'room':
-        return Icons.meeting_room;
-      case 'container':
-        return Icons.inventory_2;
-      case 'sub_container':
-        return Icons.luggage;
-      case 'pending':
-        return Icons.pending;
-      case 'trash':
-        return Icons.delete;
-      case 'recycle':
-        return Icons.delete_outline;
-      default:
-        return Icons.folder;
     }
   }
 

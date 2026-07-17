@@ -4,6 +4,8 @@ import 'package:flutter_slidable/flutter_slidable.dart';
 import 'package:provider/provider.dart';
 import '../item/item_detail_page.dart';
 import '../../providers/item_provider.dart';
+import '../../providers/space_provider.dart';
+import '../../widgets/space_target_selector.dart';
 import '../../providers/attribute_provider.dart';
 import '../../providers/house_provider.dart';
 import '../../database/database.dart';
@@ -16,57 +18,219 @@ class TotalValueItemsPage extends StatefulWidget {
 }
 
 class _TotalValueItemsPageState extends State<TotalValueItemsPage> {
+  bool _isSelectionMode = false;
+  final Set<String> _selectedItemIds = {};
+
+  void _toggleSelectionMode() {
+    setState(() {
+      _isSelectionMode = !_isSelectionMode;
+      if (!_isSelectionMode) {
+        _selectedItemIds.clear();
+      }
+    });
+  }
+
+  void _toggleItemSelection(String itemId) {
+    setState(() {
+      if (_selectedItemIds.contains(itemId)) {
+        _selectedItemIds.remove(itemId);
+        if (_selectedItemIds.isEmpty) {
+          _isSelectionMode = false;
+        }
+      } else {
+        _selectedItemIds.add(itemId);
+      }
+    });
+  }
+
+  void _selectAll(List<Item> items) {
+    setState(() {
+      final allSelected = items.isNotEmpty &&
+          items.every((item) => _selectedItemIds.contains(item.id));
+      if (allSelected) {
+        _selectedItemIds.clear();
+      } else {
+        _selectedItemIds.addAll(items.map((item) => item.id));
+      }
+    });
+  }
+
+  Future<void> _batchMoveItems(BuildContext context, ItemProvider itemProvider,
+      SpaceProvider spaceProvider) async {
+    final selectedItems = itemProvider.allItems
+        .where((item) => _selectedItemIds.contains(item.id))
+        .toList();
+    if (selectedItems.isEmpty) return;
+
+    final result = await SpaceTargetSelector.show(
+      context: context,
+      spaceProvider: spaceProvider,
+      houseId: selectedItems.first.houseId,
+      title: '选择目标空间',
+      itemCount: selectedItems.length,
+    );
+
+    if (result != null) {
+      for (final item in selectedItems) {
+        await itemProvider.moveItem(item, result);
+      }
+      _toggleSelectionMode();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('已移动 ${selectedItems.length} 个物品')),
+        );
+      }
+    }
+  }
+
+  Future<void> _batchDeleteItems(BuildContext context, ItemProvider itemProvider,
+      SpaceProvider spaceProvider) async {
+    final selectedItems = itemProvider.allItems
+        .where((item) => _selectedItemIds.contains(item.id))
+        .toList();
+    if (selectedItems.isEmpty) return;
+
+    final isFromRecycleOrTrash = selectedItems.every((item) {
+      final space = spaceProvider.spaces.firstWhere(
+        (s) => s.id == item.spaceId,
+        orElse: () => Space(
+            id: '',
+            houseId: '',
+            name: '',
+            type: '',
+            parentId: null,
+            icon: null,
+            createdAt: DateTime.now(),
+            updatedAt: DateTime.now()),
+      );
+      return space.type == 'recycle' || space.type == 'trash';
+    });
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(isFromRecycleOrTrash ? '彻底删除' : '移至回收站'),
+        content: Text(isFromRecycleOrTrash
+            ? '确定彻底删除选中的 ${selectedItems.length} 个物品吗？此操作不可恢复。'
+            : '确定将选中的 ${selectedItems.length} 个物品移至回收站吗？'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('确定'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed ?? false) {
+      for (final item in selectedItems) {
+        if (isFromRecycleOrTrash) {
+          await itemProvider.permanentDeleteItem(item);
+        } else {
+          await itemProvider.deleteItem(item);
+        }
+      }
+      _toggleSelectionMode();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('已处理 ${selectedItems.length} 个物品')),
+        );
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('物品总价'),
-      ),
-      body: Consumer2<HouseProvider, ItemProvider>(
-        builder: (context, houseProvider, itemProvider, _) {
-          final currentHouse = houseProvider.currentHouse;
-          if (currentHouse == null) {
-            return const Center(child: CircularProgressIndicator());
-          }
-
-          final items = itemProvider.items
-              .where((item) => item.houseId == currentHouse.id && item.price != null)
-              .toList();
-
-          items.sort((a, b) {
-            final totalA = (a.price ?? 0) * a.quantity;
-            final totalB = (b.price ?? 0) * b.quantity;
-            return totalB.compareTo(totalA);
-          });
-
-          if (items.isEmpty) {
-            return Center(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Icon(Icons.attach_money_outlined, size: 64, color: Colors.grey[400]),
-                  const SizedBox(height: 16),
-                  Text(
-                    '暂无已估值的物品',
-                    style: TextStyle(color: Colors.grey[600]),
-                  ),
-                ],
-              ),
-            );
-          }
-
-          return ListView.builder(
-            padding: const EdgeInsets.all(16),
-            itemCount: items.length + 1,
-            itemBuilder: (context, index) {
-              if (index == 0) {
-                return _buildSummaryCard(context, items);
-              }
-              return _buildItemCard(context, items[index - 1]);
-            },
+    return Consumer3<HouseProvider, ItemProvider, SpaceProvider>(
+      builder: (context, houseProvider, itemProvider, spaceProvider, _) {
+        final currentHouse = houseProvider.currentHouse;
+        if (currentHouse == null) {
+          return const Scaffold(
+            body: Center(child: CircularProgressIndicator()),
           );
-        },
-      ),
+        }
+
+        final items = itemProvider.items
+            .where((item) => item.houseId == currentHouse.id && item.price != null)
+            .toList();
+
+        items.sort((a, b) {
+          final totalA = (a.price ?? 0) * a.quantity;
+          final totalB = (b.price ?? 0) * b.quantity;
+          return totalB.compareTo(totalA);
+        });
+
+        return PopScope(
+          canPop: !_isSelectionMode,
+          onPopInvokedWithResult: (bool didPop, Object? result) {
+            if (!didPop && _isSelectionMode) {
+              _toggleSelectionMode();
+            }
+          },
+          child: Scaffold(
+            appBar: _isSelectionMode
+                ? AppBar(
+                    leading: IconButton(
+                      icon: const Icon(Icons.close),
+                      onPressed: _toggleSelectionMode,
+                    ),
+                    title: Text('已选择 ${_selectedItemIds.length} 个物品'),
+                    actions: [
+                      IconButton(
+                        icon: const Icon(Icons.select_all),
+                        onPressed: () => _selectAll(items),
+                        tooltip: '全选',
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.drive_file_move),
+                        onPressed: _selectedItemIds.isEmpty
+                            ? null
+                            : () => _batchMoveItems(context, itemProvider, spaceProvider),
+                        tooltip: '移动',
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.delete),
+                        onPressed: _selectedItemIds.isEmpty
+                            ? null
+                            : () => _batchDeleteItems(context, itemProvider, spaceProvider),
+                        tooltip: '删除',
+                      ),
+                    ],
+                  )
+                : AppBar(
+                    title: const Text('物品总价'),
+                  ),
+            body: items.isEmpty
+                ? Center(
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(Icons.attach_money_outlined, size: 64, color: Colors.grey[400]),
+                        const SizedBox(height: 16),
+                        Text(
+                          '暂无已估值的物品',
+                          style: TextStyle(color: Colors.grey[600]),
+                        ),
+                      ],
+                    ),
+                  )
+                : ListView.builder(
+                    padding: const EdgeInsets.all(16),
+                    itemCount: items.length + 1,
+                    itemBuilder: (context, index) {
+                      if (index == 0) {
+                        return _buildSummaryCard(context, items);
+                      }
+                      return _buildItemCard(context, items[index - 1], itemProvider, spaceProvider);
+                    },
+                  ),
+          ),
+        );
+      },
     );
   }
 
@@ -170,8 +334,32 @@ class _TotalValueItemsPageState extends State<TotalValueItemsPage> {
     );
   }
 
-  Widget _buildItemCard(BuildContext context, Item item) {
+  Widget _buildItemCard(BuildContext context, Item item, ItemProvider itemProvider, SpaceProvider spaceProvider) {
     final totalPrice = (item.price ?? 0) * item.quantity;
+    final isSelected = _selectedItemIds.contains(item.id);
+
+    if (_isSelectionMode) {
+      return Card(
+        margin: const EdgeInsets.only(bottom: 12),
+        color: isSelected ? Theme.of(context).colorScheme.primaryContainer : null,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        child: ListTile(
+          leading: Checkbox(
+            value: isSelected,
+            onChanged: (value) => _toggleItemSelection(item.id),
+          ),
+          title: Text(item.name),
+          subtitle: Text(
+            '¥${totalPrice >= 10000 ? totalPrice.toInt() : totalPrice.toStringAsFixed(2)}',
+            style: TextStyle(
+              color: Theme.of(context).colorScheme.primary,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+          onTap: () => _toggleItemSelection(item.id),
+        ),
+      );
+    }
 
     return Slidable(
       key: ValueKey(item.id),
@@ -199,6 +387,10 @@ class _TotalValueItemsPageState extends State<TotalValueItemsPage> {
                 builder: (context) => ItemDetailPage(item: item),
               ),
             );
+          },
+          onLongPress: () {
+            _toggleSelectionMode();
+            _toggleItemSelection(item.id);
           },
           borderRadius: BorderRadius.circular(12),
           child: Padding(

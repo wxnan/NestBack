@@ -9,6 +9,7 @@ import '../../providers/settings_provider.dart';
 import '../../database/database.dart';
 import '../item/item_detail_page.dart';
 import 'restock_page.dart';
+import '../../widgets/space_target_selector.dart';
 
 class ExpiredItemsPage extends StatefulWidget {
   final bool isExpiring;
@@ -21,11 +22,135 @@ class ExpiredItemsPage extends StatefulWidget {
 
 class _ExpiredItemsPageState extends State<ExpiredItemsPage> {
   bool _isLoading = true;
+  bool _isSelectionMode = false;
+  final Set<String> _selectedItemIds = {};
 
   @override
   void initState() {
     super.initState();
     _loadData();
+  }
+
+  void _toggleSelectionMode() {
+    setState(() {
+      _isSelectionMode = !_isSelectionMode;
+      if (!_isSelectionMode) {
+        _selectedItemIds.clear();
+      }
+    });
+  }
+
+  void _toggleItemSelection(String itemId) {
+    setState(() {
+      if (_selectedItemIds.contains(itemId)) {
+        _selectedItemIds.remove(itemId);
+        if (_selectedItemIds.isEmpty) {
+          _isSelectionMode = false;
+        }
+      } else {
+        _selectedItemIds.add(itemId);
+      }
+    });
+  }
+
+  void _selectAll(List<dynamic> items) {
+    setState(() {
+      final allSelected = items.isNotEmpty &&
+          items.every((item) => _selectedItemIds.contains(item.id as String));
+      if (allSelected) {
+        _selectedItemIds.clear();
+      } else {
+        _selectedItemIds.addAll(items.map((item) => item.id as String));
+      }
+    });
+  }
+
+  Future<void> _batchMoveItems(BuildContext context, ItemProvider itemProvider,
+      SpaceProvider spaceProvider) async {
+    final selectedItems = itemProvider.allItems
+        .where((item) => _selectedItemIds.contains(item.id))
+        .toList();
+    if (selectedItems.isEmpty) return;
+
+    final result = await SpaceTargetSelector.show(
+      context: context,
+      spaceProvider: spaceProvider,
+      houseId: selectedItems.first.houseId,
+      title: '选择目标空间',
+      itemCount: selectedItems.length,
+    );
+
+    if (result != null) {
+      for (final item in selectedItems) {
+        await itemProvider.moveItem(item, result);
+      }
+      _toggleSelectionMode();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('已移动 ${selectedItems.length} 个物品')),
+        );
+      }
+    }
+  }
+
+  Future<void> _batchDeleteItems(BuildContext context, ItemProvider itemProvider,
+      SpaceProvider spaceProvider) async {
+    final selectedItems = itemProvider.allItems
+        .where((item) => _selectedItemIds.contains(item.id))
+        .toList();
+    if (selectedItems.isEmpty) return;
+
+    final isFromRecycleOrTrash = selectedItems.every((item) {
+      final space = spaceProvider.spaces.firstWhere(
+        (s) => s.id == item.spaceId,
+        orElse: () => Space(
+            id: '',
+            houseId: '',
+            name: '',
+            type: '',
+            parentId: null,
+            icon: null,
+            createdAt: DateTime.now(),
+            updatedAt: DateTime.now()),
+      );
+      return space.type == 'recycle' || space.type == 'trash';
+    });
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(isFromRecycleOrTrash ? '彻底删除' : '移至回收站'),
+        content: Text(isFromRecycleOrTrash
+            ? '确定彻底删除选中的 ${selectedItems.length} 个物品吗？此操作不可恢复。'
+            : '确定将选中的 ${selectedItems.length} 个物品移至回收站吗？'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('确定'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed ?? false) {
+      for (final item in selectedItems) {
+        if (isFromRecycleOrTrash) {
+          await itemProvider.permanentDeleteItem(item);
+        } else {
+          await itemProvider.deleteItem(item);
+        }
+      }
+      _toggleSelectionMode();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('已处理 ${selectedItems.length} 个物品')),
+        );
+      }
+    }
   }
 
   Future<void> _loadData() async {
@@ -331,6 +456,44 @@ class _ExpiredItemsPageState extends State<ExpiredItemsPage> {
       orElse: () => Space(id: '', houseId: item.houseId, name: '未知位置', type: 'room', createdAt: DateTime.now(), updatedAt: DateTime.now()),
     );
     final spacePath = _getSpacePath(space, spaceProvider);
+    final isSelected = _selectedItemIds.contains(item.id as String);
+
+    if (_isSelectionMode) {
+      return Card(
+        margin: const EdgeInsets.only(bottom: 12),
+        color: isSelected ? Theme.of(context).colorScheme.primaryContainer : null,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        child: ListTile(
+          leading: Checkbox(
+            value: isSelected,
+            onChanged: (value) => _toggleItemSelection(item.id as String),
+          ),
+          title: Text(item.name),
+          subtitle: Row(
+            children: [
+              Flexible(
+                child: Text(
+                  spacePath,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 12),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                '×${item.quantity}',
+                style: TextStyle(
+                  color: Theme.of(context).colorScheme.secondary,
+                  fontWeight: FontWeight.w500,
+                  fontSize: 12,
+                ),
+              ),
+            ],
+          ),
+          trailing: _buildPropertyValue(context, item),
+          onTap: () => _toggleItemSelection(item.id as String),
+        ),
+      );
+    }
 
     return Card(
       margin: const EdgeInsets.only(bottom: 12),
@@ -369,6 +532,10 @@ class _ExpiredItemsPageState extends State<ExpiredItemsPage> {
               ),
             );
           },
+          onLongPress: () {
+            _toggleSelectionMode();
+            _toggleItemSelection(item.id as String);
+          },
         ),
       ),
     );
@@ -378,59 +545,103 @@ class _ExpiredItemsPageState extends State<ExpiredItemsPage> {
   Widget build(BuildContext context) {
     final title = widget.isExpiring ? '即将过期' : '已经过期';
 
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(title),
-      ),
-      body: _isLoading
-          ? const Center(child: CircularProgressIndicator())
-          : Consumer4<ItemProvider, SpaceProvider, HouseProvider, SettingsProvider>(
-              builder: (context, itemProvider, spaceProvider, houseProvider, settingsProvider, _) {
-                final currentHouse = houseProvider.currentHouse;
-                if (currentHouse == null) {
-                  return const Center(child: Text('请先选择一个家庭'));
-                }
+    if (_isLoading) {
+      return Scaffold(
+        appBar: AppBar(title: Text(title)),
+        body: const Center(child: CircularProgressIndicator()),
+      );
+    }
 
-                List<dynamic> items;
-                if (widget.isExpiring) {
-                  items = itemProvider.getExpiringItems(currentHouse.id, settingsProvider.expiringThresholdDays);
-                } else {
-                  items = itemProvider.getExpiredItems(currentHouse.id);
-                }
+    return Consumer4<ItemProvider, SpaceProvider, HouseProvider, SettingsProvider>(
+      builder: (context, itemProvider, spaceProvider, houseProvider, settingsProvider, _) {
+        final currentHouse = houseProvider.currentHouse;
+        if (currentHouse == null) {
+          return Scaffold(
+            appBar: AppBar(title: Text(title)),
+            body: const Center(child: Text('请先选择一个家庭')),
+          );
+        }
 
-                // 过滤掉回收站和垃圾桶空间的物品
-                final excludedSpaceTypes = {'recycle', 'trash'};
-                final excludedSpaceIds = spaceProvider.spaces
-                    .where((s) => excludedSpaceTypes.contains(s.type))
-                    .map((s) => s.id)
-                    .toSet();
-                items = items.where((item) => !excludedSpaceIds.contains(item.spaceId)).toList();
+        List<dynamic> items;
+        if (widget.isExpiring) {
+          items = itemProvider.getExpiringItems(currentHouse.id, settingsProvider.expiringThresholdDays);
+        } else {
+          items = itemProvider.getExpiredItems(currentHouse.id);
+        }
 
-                final now = DateTime.now();
-                final today = DateTime(now.year, now.month, now.day);
+        // 过滤掉回收站和垃圾桶空间的物品
+        final excludedSpaceTypes = {'recycle', 'trash'};
+        final excludedSpaceIds = spaceProvider.spaces
+            .where((s) => excludedSpaceTypes.contains(s.type))
+            .map((s) => s.id)
+            .toSet();
+        items = items.where((item) => !excludedSpaceIds.contains(item.spaceId)).toList();
 
-                // 已经过期页面按过期天数从多到少排序
-                if (!widget.isExpiring) {
-                  items.sort((a, b) {
-                    final aExpireDay = DateTime(a.expireDate!.year, a.expireDate!.month, a.expireDate!.day);
-                    final bExpireDay = DateTime(b.expireDate!.year, b.expireDate!.month, b.expireDate!.day);
-                    final aDays = today.difference(aExpireDay).inDays;
-                    final bDays = today.difference(bExpireDay).inDays;
-                    return bDays.compareTo(aDays);
-                  });
-                } else {
-                  // 即将过期页面按距离过期天数从小到大排序
-                  items.sort((a, b) {
-                    final aExpireDay = DateTime(a.expireDate!.year, a.expireDate!.month, a.expireDate!.day);
-                    final bExpireDay = DateTime(b.expireDate!.year, b.expireDate!.month, b.expireDate!.day);
-                    final aDays = aExpireDay.difference(today).inDays;
-                    final bDays = bExpireDay.difference(today).inDays;
-                    return aDays.compareTo(bDays);
-                  });
-                }
+        final now = DateTime.now();
+        final today = DateTime(now.year, now.month, now.day);
 
-                if (items.isEmpty) {
-                  return Center(
+        // 已经过期页面按过期天数从多到少排序
+        if (!widget.isExpiring) {
+          items.sort((a, b) {
+            final aExpireDay = DateTime(a.expireDate!.year, a.expireDate!.month, a.expireDate!.day);
+            final bExpireDay = DateTime(b.expireDate!.year, b.expireDate!.month, b.expireDate!.day);
+            final aDays = today.difference(aExpireDay).inDays;
+            final bDays = today.difference(bExpireDay).inDays;
+            return bDays.compareTo(aDays);
+          });
+        } else {
+          // 即将过期页面按距离过期天数从小到大排序
+          items.sort((a, b) {
+            final aExpireDay = DateTime(a.expireDate!.year, a.expireDate!.month, a.expireDate!.day);
+            final bExpireDay = DateTime(b.expireDate!.year, b.expireDate!.month, b.expireDate!.day);
+            final aDays = aExpireDay.difference(today).inDays;
+            final bDays = bExpireDay.difference(today).inDays;
+            return aDays.compareTo(bDays);
+          });
+        }
+
+        return PopScope(
+          canPop: !_isSelectionMode,
+          onPopInvokedWithResult: (bool didPop, Object? result) {
+            if (!didPop && _isSelectionMode) {
+              _toggleSelectionMode();
+            }
+          },
+          child: Scaffold(
+            appBar: _isSelectionMode
+                ? AppBar(
+                    leading: IconButton(
+                      icon: const Icon(Icons.close),
+                      onPressed: _toggleSelectionMode,
+                    ),
+                    title: Text('已选择 ${_selectedItemIds.length} 个物品'),
+                    actions: [
+                      IconButton(
+                        icon: const Icon(Icons.select_all),
+                        onPressed: () => _selectAll(items),
+                        tooltip: '全选',
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.drive_file_move),
+                        onPressed: _selectedItemIds.isEmpty
+                            ? null
+                            : () => _batchMoveItems(context, itemProvider, spaceProvider),
+                        tooltip: '移动',
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.delete),
+                        onPressed: _selectedItemIds.isEmpty
+                            ? null
+                            : () => _batchDeleteItems(context, itemProvider, spaceProvider),
+                        tooltip: '删除',
+                      ),
+                    ],
+                  )
+                : AppBar(
+                    title: Text(title),
+                  ),
+            body: items.isEmpty
+                ? Center(
                     child: Column(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
@@ -446,18 +657,17 @@ class _ExpiredItemsPageState extends State<ExpiredItemsPage> {
                         ),
                       ],
                     ),
-                  );
-                }
-
-                return ListView.builder(
-                  padding: const EdgeInsets.all(16),
-                  itemCount: items.length,
-                  itemBuilder: (context, index) {
-                    return _buildItemCard(context, items[index], itemProvider, spaceProvider);
-                  },
-                );
-              },
-            ),
+                  )
+                : ListView.builder(
+                    padding: const EdgeInsets.all(16),
+                    itemCount: items.length,
+                    itemBuilder: (context, index) {
+                      return _buildItemCard(context, items[index], itemProvider, spaceProvider);
+                    },
+                  ),
+          ),
+        );
+      },
     );
   }
 }

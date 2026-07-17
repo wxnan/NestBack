@@ -19,6 +19,7 @@ import '../notification/notification_page.dart';
 import '../stats/total_value_items_page.dart';
 import 'expired_items_page.dart';
 import 'restock_page.dart';
+import '../../widgets/space_target_selector.dart';
 
 class HomeTab extends StatefulWidget {
   const HomeTab({super.key});
@@ -57,7 +58,13 @@ class _HomeTabState extends State<HomeTab> {
 
   void _selectAll(List<dynamic> items) {
     setState(() {
-      _selectedItemIds.addAll(items.map((item) => item.id as String));
+      final allSelected = items.isNotEmpty &&
+          items.every((item) => _selectedItemIds.contains(item.id as String));
+      if (allSelected) {
+        _selectedItemIds.clear();
+      } else {
+        _selectedItemIds.addAll(items.map((item) => item.id as String));
+      }
     });
   }
 
@@ -131,9 +138,16 @@ class _HomeTabState extends State<HomeTab> {
         final filteredExpiredItems = expiredItems.where((item) => !excludedSpaceIds.contains(item.spaceId)).toList();
         final filteredExpiringItems = expiringItems.where((item) => !excludedSpaceIds.contains(item.spaceId)).toList();
 
-        return Scaffold(
-          appBar: _isSelectionMode
-              ? AppBar(
+        return PopScope(
+          canPop: !_isSelectionMode,
+          onPopInvokedWithResult: (bool didPop, Object? result) {
+            if (!didPop && _isSelectionMode) {
+              _toggleSelectionMode();
+            }
+          },
+          child: Scaffold(
+            appBar: _isSelectionMode
+                ? AppBar(
                   leading: IconButton(
                     icon: const Icon(Icons.close),
                     onPressed: _toggleSelectionMode,
@@ -198,6 +212,7 @@ class _HomeTabState extends State<HomeTab> {
               ],
             ),
           )
+        ),
         );
       },
     );
@@ -1511,25 +1526,12 @@ class _HomeTabState extends State<HomeTab> {
     
     if (selectedItems.isEmpty) return;
 
-    await spaceProvider.loadSpaces(selectedItems.first.houseId);
-    final spaces = spaceProvider.spaces.where((s) => s.type != 'trash' && s.type != 'recycle').toList();
-
-    if (!mounted) return;
-
-    final result = await showModalBottomSheet<String>(
+    final result = await SpaceTargetSelector.show(
       context: context,
-      builder: (context) => ListView.builder(
-        itemCount: spaces.length,
-        itemBuilder: (context, index) {
-          final space = spaces[index];
-          return ListTile(
-            leading: Icon(_getSpaceIcon(space.type)),
-            title: Text(space.name),
-            subtitle: Text(_getSpaceTypeName(space.type)),
-            onTap: () => Navigator.pop(context, space.id),
-          );
-        },
-      ),
+      spaceProvider: spaceProvider,
+      houseId: selectedItems.first.houseId,
+      title: '选择目标空间',
+      itemCount: selectedItems.length,
     );
 
     if (result != null) {
@@ -1628,40 +1630,6 @@ class _HomeTabState extends State<HomeTab> {
           SnackBar(content: Text('已移至回收站 ${selectedItems.length} 个物品')),
         );
       }
-    }
-  }
-
-  String _getSpaceTypeName(String type) {
-    switch (type) {
-      case 'room':
-        return '房间';
-      case 'container':
-        return '容器';
-      case 'sub_container':
-        return '子容器';
-      case 'pending':
-        return '待整理';
-      default:
-        return type;
-    }
-  }
-
-  IconData _getSpaceIcon(String type) {
-    switch (type) {
-      case 'room':
-        return Icons.meeting_room;
-      case 'container':
-        return Icons.inventory_2;
-      case 'sub_container':
-        return Icons.luggage;
-      case 'pending':
-        return Icons.pending;
-      case 'trash':
-        return Icons.delete;
-      case 'recycle':
-        return Icons.delete_outline;
-      default:
-        return Icons.folder;
     }
   }
 

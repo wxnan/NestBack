@@ -4,15 +4,18 @@ import 'package:collection/collection.dart';
 import 'package:flutter_slidable/flutter_slidable.dart';
 import 'package:drift/drift.dart' as drift;
 import 'dart:io';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../../database/database.dart';
 import '../../providers/house_provider.dart';
 import '../../providers/space_provider.dart';
 import '../../providers/item_provider.dart';
+import '../../providers/attribute_provider.dart';
 import 'space_hierarchy_page.dart';
 import 'space_edit_page.dart';
 import '../item/item_detail_page.dart';
 import '../home/restock_page.dart';
 import '../../main.dart';
+import '../../widgets/space_target_selector.dart';
 
 class SpaceTab extends StatefulWidget {
   const SpaceTab({super.key});
@@ -25,6 +28,7 @@ class _SpaceTabState extends State<SpaceTab> {
   bool _isSelectionMode = false;
   final Set<String> _selectedItemIds = {};
   bool _isReordering = false;
+  String _displayMode = 'default'; // default, expire, price
 
   void _toggleSelectionMode() {
     setState(() {
@@ -53,7 +57,13 @@ class _SpaceTabState extends State<SpaceTab> {
 
   void _selectAll(List<Item> items) {
     setState(() {
-      _selectedItemIds.addAll(items.map((item) => item.id));
+      final allSelected = items.isNotEmpty &&
+          items.every((item) => _selectedItemIds.contains(item.id));
+      if (allSelected) {
+        _selectedItemIds.clear();
+      } else {
+        _selectedItemIds.addAll(items.map((item) => item.id));
+      }
     });
   }
 
@@ -62,25 +72,12 @@ class _SpaceTabState extends State<SpaceTab> {
     final selectedItems = allItems.where((item) => _selectedItemIds.contains(item.id)).toList();
     if (selectedItems.isEmpty) return;
 
-    await spaceProvider.loadSpaces(selectedItems.first.houseId);
-    final spaces = spaceProvider.spaces.where((s) => s.type != 'trash' && s.type != 'recycle').toList();
-
-    if (!mounted) return;
-
-    final result = await showModalBottomSheet<String>(
+    final result = await SpaceTargetSelector.show(
       context: context,
-      builder: (context) => ListView.builder(
-        itemCount: spaces.length,
-        itemBuilder: (context, index) {
-          final space = spaces[index];
-          return ListTile(
-            leading: Icon(_getSpaceIcon(space.icon, space.type)),
-            title: Text(space.name),
-            subtitle: Text(space.type),
-            onTap: () => Navigator.pop(context, space.id),
-          );
-        },
-      ),
+      spaceProvider: spaceProvider,
+      houseId: selectedItems.first.houseId,
+      title: '选择目标空间',
+      itemCount: selectedItems.length,
     );
 
     if (result != null) {
@@ -192,9 +189,26 @@ class _SpaceTabState extends State<SpaceTab> {
   @override
   void initState() {
     super.initState();
+    _loadDisplayMode();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _loadData();
     });
+  }
+
+  Future<void> _loadDisplayMode() async {
+    final prefs = await SharedPreferences.getInstance();
+    final savedMode = prefs.getString('space_tab_display_mode');
+    if (savedMode != null &&
+        ['default', 'expire', 'price'].contains(savedMode)) {
+      setState(() {
+        _displayMode = savedMode;
+      });
+    }
+  }
+
+  Future<void> _saveDisplayMode(String mode) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('space_tab_display_mode', mode);
   }
 
   Future<void> _loadData() async {
@@ -226,6 +240,40 @@ class _SpaceTabState extends State<SpaceTab> {
     }
   }
 
+  Widget _buildModeButton(BuildContext context) {
+    final modeOptions = {
+      'default': '默认模式',
+      'expire': '过期模式',
+      'price': '价格模式',
+    };
+    return PopupMenuButton<String>(
+      icon: const Icon(Icons.view_module_outlined),
+      tooltip: '模式: ${modeOptions[_displayMode] ?? _displayMode}',
+      onSelected: (value) {
+        setState(() {
+          _displayMode = value;
+        });
+        _saveDisplayMode(value);
+      },
+      itemBuilder: (context) => modeOptions.entries.map((entry) {
+        return PopupMenuItem<String>(
+          value: entry.key,
+          child: Row(
+            children: [
+              if (_displayMode == entry.key)
+                Icon(Icons.check,
+                    size: 18, color: Theme.of(context).colorScheme.primary)
+              else
+                const SizedBox(width: 18),
+              const SizedBox(width: 8),
+              Text(entry.value),
+            ],
+          ),
+        );
+      }).toList(),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Consumer3<HouseProvider, SpaceProvider, ItemProvider>(
@@ -242,18 +290,25 @@ class _SpaceTabState extends State<SpaceTab> {
         final currentSpaces = spaceProvider.currentSpaces;
         final allItems = itemProvider.allItems;
         final currentSpace = spaceProvider.currentSpace;
+        final currentSpaceItems = currentSpace != null
+            ? spaceProvider.getItemsInSpace(allItems, currentSpace.id)
+            : <Item>[];
 
         return PopScope(
-          canPop: breadcrumb.isEmpty,
-          onPopInvoked: (bool didPop) {
-            if (!didPop && breadcrumb.isNotEmpty) {
-              if (currentSpace?.parentId != null) {
-                spaceProvider.loadCurrentLevel(
-                  currentHouse.id,
-                  parentId: currentSpace?.parentId,
-                );
-              } else {
-                spaceProvider.loadCurrentLevel(currentHouse.id);
+          canPop: !_isSelectionMode && breadcrumb.isEmpty,
+          onPopInvokedWithResult: (bool didPop, Object? result) {
+            if (!didPop) {
+              if (_isSelectionMode) {
+                _toggleSelectionMode();
+              } else if (breadcrumb.isNotEmpty) {
+                if (currentSpace?.parentId != null) {
+                  spaceProvider.loadCurrentLevel(
+                    currentHouse.id,
+                    parentId: currentSpace?.parentId,
+                  );
+                } else {
+                  spaceProvider.loadCurrentLevel(currentHouse.id);
+                }
               }
             }
           },
@@ -268,7 +323,7 @@ class _SpaceTabState extends State<SpaceTab> {
                     actions: [
                       IconButton(
                         icon: const Icon(Icons.select_all),
-                        onPressed: () => _selectAll(allItems),
+                        onPressed: () => _selectAll(currentSpaceItems),
                         tooltip: '全选',
                       ),
                       IconButton(
@@ -301,6 +356,7 @@ class _SpaceTabState extends State<SpaceTab> {
                           )
                         : null,
                     actions: [
+                      _buildModeButton(context),
                       IconButton(
                         icon: const Icon(Icons.list),
                         onPressed: () => _showSpaceHierarchy(context, spaceProvider, currentHouse.id),
@@ -522,7 +578,7 @@ class _SpaceTabState extends State<SpaceTab> {
           child: Padding(
             padding: const EdgeInsets.only(top: 16, bottom: 80),
             child: Text(
-              '长按空间卡片可拖拽排序',
+              '长按空间卡片可拖拽排序\n滑动空间卡片可编辑删除',
               style: TextStyle(color: Colors.grey[400], fontSize: 12),
               textAlign: TextAlign.center,
             ),
@@ -876,67 +932,96 @@ class _SpaceTabState extends State<SpaceTab> {
     );
   }
 
+  String _getItemDisplayMode(Item item) {
+    if (_displayMode != 'default') return _displayMode;
+    if (item.expireDate != null) return 'expire';
+    if (item.price != null && item.price! > 0) return 'price';
+    return 'expire';
+  }
+
   Widget _buildItemCard(BuildContext context, Item item, [String? spaceType]) {
     final isSelected = _selectedItemIds.contains(item.id);
-    final isExpired = item.expireDate != null && item.expireDate!.isBefore(DateTime.now());
+    final isExpired = item.expireDate != null &&
+        item.expireDate!.isBefore(DateTime.now());
     final isSpecialSpace = spaceType == 'recycle' || spaceType == 'trash';
+    final itemDisplayMode = _getItemDisplayMode(item);
+    final categoryText = item.category ?? '未分类';
 
     if (_isSelectionMode) {
       return Card(
         margin: const EdgeInsets.only(bottom: 12),
-        elevation: 0,
-        color: isSelected ? Theme.of(context).colorScheme.primaryContainer : null,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(12),
-        ),
-        child: InkWell(
-          onTap: () => _toggleItemSelection(item.id),
-          borderRadius: BorderRadius.circular(12),
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Row(
-              children: [
-                Checkbox(
-                  value: isSelected,
-                  onChanged: (value) => _toggleItemSelection(item.id),
-                ),
-                const SizedBox(width: 16),
-                _buildItemImage(context, item),
-                const SizedBox(width: 16),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        item.name,
-                        style: Theme.of(context).textTheme.titleMedium,
-                      ),
-                      Text(
-                        '${item.quantity} 个 · ${item.category ?? '未分类'}',
-                        style: Theme.of(context).textTheme.bodySmall,
-                      ),
-                    ],
-                  ),
-                ),
-                _buildExpireStatus(item),
-              ],
-            ),
+        color: isSelected
+            ? Theme.of(context).colorScheme.primaryContainer
+            : null,
+        child: ListTile(
+          leading: Checkbox(
+            value: isSelected,
+            onChanged: (value) => _toggleItemSelection(item.id),
           ),
+          title: Text(item.name),
+          subtitle: Row(
+            children: [
+              Flexible(
+                child: Text(
+                  categoryText,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 12),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                '×${item.quantity}',
+                style: TextStyle(
+                  color: Theme.of(context).colorScheme.secondary,
+                  fontWeight: FontWeight.w500,
+                  fontSize: 12,
+                ),
+              ),
+            ],
+          ),
+          trailing: _buildPropertyValue(context, item),
+          onTap: () => _toggleItemSelection(item.id),
         ),
       );
     }
 
+    if (itemDisplayMode == 'price') {
+      return _buildPriceItemCard(context, item, isExpired, isSpecialSpace, spaceType);
+    }
+
     return Card(
       margin: const EdgeInsets.only(bottom: 12),
-      elevation: 0,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
-      ),
       child: Slidable(
+        startActionPane: isSpecialSpace
+            ? null
+            : _buildLeftSlideActions(context, item, isExpired),
         endActionPane: isSpecialSpace
             ? _buildSpecialSpaceItemSlideActions(context, item)
             : _buildRightSlideActions(context, item),
-        child: InkWell(
+        child: ListTile(
+          leading: _buildItemImage(context, item),
+          title: Text(item.name),
+          subtitle: Row(
+            children: [
+              Flexible(
+                child: Text(
+                  categoryText,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 12),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                '×${item.quantity}',
+                style: TextStyle(
+                  color: Theme.of(context).colorScheme.secondary,
+                  fontWeight: FontWeight.w500,
+                  fontSize: 12,
+                ),
+              ),
+            ],
+          ),
+          trailing: _buildPropertyValue(context, item),
           onTap: () async {
             await Navigator.push(
               context,
@@ -953,35 +1038,239 @@ class _SpaceTabState extends State<SpaceTab> {
             _toggleSelectionMode();
             _toggleItemSelection(item.id);
           },
-          borderRadius: BorderRadius.circular(12),
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Row(
-              children: [
-                _buildItemImage(context, item),
-                const SizedBox(width: 16),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        item.name,
-                        style: Theme.of(context).textTheme.titleMedium,
-                      ),
-                      Text(
-                        '${item.quantity} 个 · ${item.category ?? '未分类'}',
-                        style: Theme.of(context).textTheme.bodySmall,
-                      ),
-                    ],
-                  ),
-                ),
-                _buildExpireStatus(item),
-              ],
-            ),
-          ),
         ),
       ),
     );
+  }
+
+  Widget _buildPriceItemCard(BuildContext context, Item item, bool isExpired,
+      bool isSpecialSpace, String? spaceType) {
+    final totalPrice = (item.price ?? 0) * item.quantity;
+    final attributeProvider = context.read<AttributeProvider>();
+    final itemProvider = context.read<ItemProvider>();
+
+    return FutureBuilder<Map<String, dynamic>>(
+      future: _getPriceItemCardData(item, attributeProvider, itemProvider),
+      builder: (context, snapshot) {
+        final data = snapshot.data ?? {};
+        final hasPurchaseDate = data['hasPurchaseDate'] == true;
+        final hasUsageCount = data['hasUsageCount'] == true;
+        final daysOwned = data['daysOwned'] as int? ?? 0;
+        final usageCount = data['usageCount'] as int? ?? 0;
+
+        final List<String> subtitleLines = [];
+        if (hasPurchaseDate) {
+          final dailyCost = daysOwned > 0 ? totalPrice / daysOwned : totalPrice;
+          subtitleLines.add('¥${dailyCost.toStringAsFixed(2)} × $daysOwned天');
+        }
+        if (hasUsageCount) {
+          final costPerUse = usageCount > 0 ? totalPrice / usageCount : totalPrice;
+          subtitleLines.add('¥${costPerUse.toStringAsFixed(2)} × $usageCount次');
+        }
+        if (subtitleLines.isEmpty) {
+          subtitleLines.add(
+              '¥${item.price?.toStringAsFixed(2) ?? "0.00"} × ${item.quantity}件');
+        }
+
+        return Card(
+          margin: const EdgeInsets.only(bottom: 12),
+          child: Slidable(
+            startActionPane: isSpecialSpace
+                ? null
+                : _buildLeftSlideActions(context, item, isExpired),
+            endActionPane: isSpecialSpace
+                ? _buildSpecialSpaceItemSlideActions(context, item)
+                : _buildRightSlideActions(context, item),
+            child: InkWell(
+              onTap: () async {
+                await Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (context) => ItemDetailPage(item: item),
+                  ),
+                );
+                if (mounted) {
+                  await _refreshData();
+                }
+              },
+              onLongPress: () {
+                _toggleSelectionMode();
+                _toggleItemSelection(item.id);
+              },
+              borderRadius: BorderRadius.circular(12),
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Row(
+                  children: [
+                    _buildItemImage(context, item),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            item.name,
+                            style: const TextStyle(
+                                fontSize: 16, fontWeight: FontWeight.w500),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          const SizedBox(height: 4),
+                          ...subtitleLines.map((line) => Text(
+                                line,
+                                style: TextStyle(
+                                    color: Colors.grey[600], fontSize: 13),
+                              )),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Flexible(
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          '¥${totalPrice >= 10000 ? totalPrice.toInt() : totalPrice.toStringAsFixed(2)}',
+                          style: TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.bold,
+                            color: Theme.of(context).colorScheme.primary,
+                          ),
+                          maxLines: 1,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Future<Map<String, dynamic>> _getPriceItemCardData(
+      Item item, AttributeProvider attributeProvider, ItemProvider itemProvider) async {
+    if (attributeProvider.attributes.isEmpty) {
+      await attributeProvider.loadAttributes();
+    }
+
+    final purchaseDateAttr = attributeProvider.attributes.firstWhere(
+      (a) => a.name == '购买日期',
+      orElse: () => Attribute(
+        id: '',
+        houseId: '',
+        name: '',
+        type: '',
+        hint: null,
+        options: null,
+        required: false,
+        sortOrder: 0,
+        createdAt: DateTime.now(),
+        updatedAt: DateTime.now(),
+      ),
+    );
+    final usageCountAttr = attributeProvider.attributes.firstWhere(
+      (a) => a.name == '使用次数',
+      orElse: () => Attribute(
+        id: '',
+        houseId: '',
+        name: '',
+        type: '',
+        hint: null,
+        options: null,
+        required: false,
+        sortOrder: 0,
+        createdAt: DateTime.now(),
+        updatedAt: DateTime.now(),
+      ),
+    );
+
+    final attrs = await itemProvider.getItemAttributes(item.id);
+    final result = <String, dynamic>{};
+
+    if (purchaseDateAttr.id.isNotEmpty && attrs.containsKey(purchaseDateAttr.id)) {
+      final dateStr = attrs[purchaseDateAttr.id];
+      if (dateStr != null && dateStr.isNotEmpty) {
+        try {
+          final purchaseDate = DateTime.parse(dateStr);
+          final now = DateTime.now();
+          final today = DateTime(now.year, now.month, now.day);
+          final purchaseDay = DateTime(
+              purchaseDate.year, purchaseDate.month, purchaseDate.day);
+          final daysOwned = today.difference(purchaseDay).inDays;
+          if (daysOwned >= 0) {
+            result['hasPurchaseDate'] = true;
+            result['daysOwned'] = daysOwned;
+          }
+        } catch (_) {}
+      }
+    }
+
+    if (usageCountAttr.id.isNotEmpty && attrs.containsKey(usageCountAttr.id)) {
+      final countStr = attrs[usageCountAttr.id];
+      if (countStr != null && countStr.isNotEmpty) {
+        final count = int.tryParse(countStr);
+        if (count != null && count >= 0) {
+          result['hasUsageCount'] = true;
+          result['usageCount'] = count;
+        }
+      }
+    }
+
+    return result;
+  }
+
+  Widget _buildPropertyValue(BuildContext context, Item item) {
+    if (item.expireDate == null) {
+      return const SizedBox();
+    }
+    final isWarrantyDate = _isWarrantyExpireDate(item);
+    final text = _getExpireText(item.expireDate, isWarrantyDate);
+    final color = _getExpireColor(item.expireDate);
+    return Text(
+      text,
+      style: TextStyle(
+        color: color,
+        fontSize: 14,
+        fontWeight: FontWeight.w500,
+      ),
+    );
+  }
+
+  bool _isWarrantyExpireDate(Item item) {
+    return item.customAttributes == 'warranty';
+  }
+
+  String _getExpireText(DateTime? expireDate, bool isWarrantyDate) {
+    if (expireDate == null) return '';
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final expireDay = DateTime(expireDate.year, expireDate.month, expireDate.day);
+    final diff = expireDay.difference(today).inDays;
+
+    final suffix = isWarrantyDate ? '过保' : '过期';
+    if (diff < 0) {
+      return '已$suffix${-diff}天';
+    } else if (diff == 0) {
+      return '今日$suffix';
+    } else if (diff <= 7) {
+      return '$diff天后$suffix';
+    } else {
+      return '$diff天后$suffix';
+    }
+  }
+
+  Color _getExpireColor(DateTime? expireDate) {
+    if (expireDate == null) return Colors.grey;
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final expireDay = DateTime(expireDate.year, expireDate.month, expireDate.day);
+    final diff = expireDay.difference(today).inDays;
+
+    if (diff < 0) return Colors.red;
+    if (diff <= 7) return Colors.orange;
+    return Colors.grey;
   }
 
   ActionPane _buildLeftSlideActions(BuildContext context, Item item, bool isExpired) {
@@ -1247,13 +1536,33 @@ class _SpaceTabState extends State<SpaceTab> {
         ),
       );
     }
+    return _buildItemIcon(context, item.category);
+  }
+
+  Widget _buildItemIcon(BuildContext context, String? category) {
+    final icons = {
+      '食品': Icons.local_dining,
+      '药品': Icons.medication,
+      '日用品': Icons.cleaning_services,
+      '数码': Icons.devices,
+      '美妆': Icons.spa,
+    };
+
+    final iconData = icons[category] ?? Icons.inventory_2;
+    final colors = {
+      '食品': Colors.amber,
+      '药品': Colors.green,
+      '日用品': Colors.blue,
+      '数码': Colors.purple,
+      '美妆': Colors.pink,
+    };
+    final iconColor = colors[category] ?? Colors.grey;
+
     return CircleAvatar(
-      backgroundColor: Theme.of(context).colorScheme.secondaryContainer,
-      radius: 20,
+      backgroundColor: iconColor.withValues(alpha: 0.15),
       child: Icon(
-        Icons.inventory,
-        color: Theme.of(context).colorScheme.onSecondaryContainer,
-        size: 24,
+        iconData,
+        color: iconColor,
       ),
     );
   }
@@ -1277,45 +1586,6 @@ class _SpaceTabState extends State<SpaceTab> {
             ),
           ),
         ),
-      ),
-    );
-  }
-
-  Widget _buildExpireStatus(dynamic item) {
-    if (item.expireDate == null) {
-      return const SizedBox();
-    }
-
-    final isWarrantyDate = item.customAttributes == 'warranty';
-    final now = DateTime.now();
-    final today = DateTime(now.year, now.month, now.day);
-    final expireDay = DateTime(item.expireDate!.year, item.expireDate!.month, item.expireDate!.day);
-    final difference = expireDay.difference(today).inDays;
-
-    Color textColor;
-    String text;
-
-    final suffix = isWarrantyDate ? '过保' : '过期';
-    if (difference < 0) {
-      textColor = Colors.red;
-      text = '已$suffix';
-    } else if (difference == 0) {
-      textColor = Colors.red;
-      text = '今日$suffix';
-    } else if (difference <= 7) {
-      textColor = Colors.orange;
-      text = '$difference天后$suffix';
-    } else {
-      textColor = Colors.grey;
-      text = '$difference天后$suffix';
-    }
-
-    return Text(
-      text,
-      style: TextStyle(
-        color: textColor,
-        fontSize: 12,
-        fontWeight: FontWeight.w500,
       ),
     );
   }
