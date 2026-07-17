@@ -21,6 +21,7 @@
 
 ### 下载链接
 - [GitHub releases](https://github.com/wxnan/nestback/releases)
+- [Gitee releases](https://gitee.com/wxnan/NestBack/releases)
 - [百度网盘](https://pan.baidu.com/s/1xAmufnzGhy4003HOZwd69Q?pwd=7ycp) （密码：7ycp）
 - [蓝奏云](https://dawnan.lanzoum.com/b032dvmk6j) （密码：2jec）
 
